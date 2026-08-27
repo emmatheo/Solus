@@ -25,7 +25,12 @@
  */
 
 import { deployContract, findDeployedContract, getPublicStates } from "@midnight-ntwrk/midnight-js-contracts";
-import { getAuctionCompiledContract, setPendingBid, type PendingBid } from "./contracts/auction-contract";
+import {
+  getAuctionCompiledContract,
+  setPendingBid,
+  clearPendingBid,
+  type PendingBid,
+} from "./contracts/auction-contract";
 import { buildPublicDataProvider } from "./providers-public";
 import { ledger } from "../../generated/auction/index.js";
 import type { WalletConnection } from "./wallet";
@@ -80,10 +85,20 @@ export async function openAuction(wallet: WalletConnection, contractAddress: str
   return auction.callTx.openAuction();
 }
 
+/**
+ * Commits a sealed bid. The (amount, price, salt) tuple is staged in memory
+ * for the circuit's witnesses to read, then cleared unconditionally —
+ * leaving it set after a failed call would let an unrelated later commitBid
+ * silently pick up a stale bid's terms.
+ */
 export async function commitBid(wallet: WalletConnection, contractAddress: string, bid: PendingBid) {
   setPendingBid(bid);
-  const auction = await loadAuction(wallet, contractAddress);
-  return auction.callTx.commitBid();
+  try {
+    const auction = await loadAuction(wallet, contractAddress);
+    return await auction.callTx.commitBid();
+  } finally {
+    clearPendingBid();
+  }
 }
 
 export async function closeAuction(wallet: WalletConnection, contractAddress: string) {
@@ -116,4 +131,22 @@ export async function readAuctionState(contractAddress: string) {
   const publicDataProvider = buildPublicDataProvider();
   const { contractState } = await getPublicStates(publicDataProvider, contractAddress);
   return ledger(contractState.data);
+}
+
+/**
+ * Checks whether a commitment hash is present in the auction's on-chain
+ * `bidCommitments` map.
+ *
+ * The contract also exposes this as the `verifyCommitment` circuit, but that
+ * is a transaction: it needs a wallet, a proof server and a fee, to learn
+ * something that is plain public ledger state. `bidCommitments` is an
+ * exported ledger field, so membership can simply be read — which means the
+ * check works for anyone, with no wallet connected at all.
+ */
+export async function isCommitmentRecorded(
+  contractAddress: string,
+  commitment: Uint8Array
+): Promise<boolean> {
+  const state = await readAuctionState(contractAddress);
+  return state.bidCommitments.member(commitment);
 }

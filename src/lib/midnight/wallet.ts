@@ -13,6 +13,18 @@ export interface WalletConnection {
   name: string;
   shieldedAddress: string;
   unshieldedAddress: string;
+  /**
+   * Shielded coin / encryption public keys, captured at connect time.
+   *
+   * midnight-js-contracts' WalletProvider exposes these as *synchronous*
+   * getters, but the DApp Connector only offers them through an async
+   * call — so they have to be fetched once here and carried on the
+   * connection. Previously they were dropped, and the provider bridge threw
+   * unconditionally from both getters, which made every transaction
+   * (deploy, commitBid, settle) fail before it could be balanced.
+   */
+  coinPublicKey: string;
+  encryptionPublicKey: string;
 }
 
 /**
@@ -25,6 +37,24 @@ export interface WalletConnection {
 export function listAvailableWallets(): { key: string; wallet: InitialAPI }[] {
   if (typeof window === "undefined" || !window.midnight) return [];
   return Object.entries(window.midnight).map(([key, wallet]) => ({ key, wallet }));
+}
+
+/**
+ * The connector returns the shielded address alongside its coin and
+ * encryption public keys. Field naming has moved around across connector
+ * versions, so each key is looked up under the names this SDK generation
+ * uses and the call fails with a specific message if none matches —
+ * better than handing `undefined` to the proof server.
+ */
+function pickKey(source: Record<string, unknown>, names: string[], label: string): string {
+  for (const name of names) {
+    const value = source[name];
+    if (typeof value === "string" && value.length > 0) return value;
+  }
+  throw new Error(
+    `Wallet did not return ${label}. Looked for: ${names.join(", ")}. ` +
+      `This build expects the Midnight DApp Connector API v4.`
+  );
 }
 
 /**
@@ -42,14 +72,25 @@ export async function connectMidnightWallet(walletKey: string): Promise<WalletCo
 
   const { networkId } = getNetworkConfig();
   const api = await wallet.connect(networkId);
-  const { shieldedAddress } = await api.getShieldedAddresses();
+
+  const shielded = (await api.getShieldedAddresses()) as unknown as Record<string, unknown>;
   const { unshieldedAddress } = await api.getUnshieldedAddress();
 
   return {
     api,
     rdns: wallet.rdns,
     name: wallet.name,
-    shieldedAddress,
+    shieldedAddress: pickKey(shielded, ["shieldedAddress", "address"], "a shielded address"),
     unshieldedAddress,
+    coinPublicKey: pickKey(
+      shielded,
+      ["shieldedCoinPublicKey", "coinPublicKey"],
+      "a shielded coin public key"
+    ),
+    encryptionPublicKey: pickKey(
+      shielded,
+      ["shieldedEncryptionPublicKey", "encryptionPublicKey"],
+      "a shielded encryption public key"
+    ),
   };
 }

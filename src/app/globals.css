@@ -1,49 +1,134 @@
 @import "tailwindcss";
 
+/*
+ * Palette is defined once as semantic tokens on :root, then redefined for
+ * dark. Components reference the tokens only — never a raw hex — so the
+ * theme swap needs no per-component work.
+ */
 :root {
   --background: #fdfdfb;
   --surface: #ffffff;
+  /* One step off --surface, for wells and insets nested inside a card. */
+  --surface-sunken: #f7f7f4;
   --foreground: #0e0f12;
+  /* Text that sits on --accent / --foreground fills. */
+  --on-solid: #ffffff;
   --muted: #6b6d76;
   --muted-2: #9294a0;
   --border: #e5e4df;
   --border-strong: #d3d2cb;
   --accent: #3538cd;
+  --accent-hover: #2c2fa8;
   --accent-foreground: #ffffff;
   --accent-soft: #eeeefc;
   --success: #15803d;
   --success-soft: #e9f6ee;
   --warning: #b45309;
   --warning-soft: #fdf1e2;
+  --danger: #b42318;
+  --danger-soft: #fdeceb;
+
+  --overlay: rgb(14 15 18 / 0.4);
+  --shadow-card: 0 1px 2px rgb(14 15 18 / 0.04);
+  --shadow-pop: 0 20px 60px rgb(14 15 18 / 0.12);
+  --shadow-sheet: 0 -8px 30px rgb(14 15 18 / 0.08);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --background: #0c0d10;
+    --surface: #131519;
+    --surface-sunken: #1a1d22;
+    --foreground: #f2f2ef;
+    --on-solid: #ffffff;
+    --muted: #9c9ea8;
+    --muted-2: #6f7280;
+    --border: #24272e;
+    --border-strong: #333741;
+    --accent: #8b8dfa;
+    --accent-hover: #a2a4fb;
+    --accent-foreground: #0c0d10;
+    --accent-soft: #1c1f3a;
+    --success: #5cc98a;
+    --success-soft: #12251a;
+    --warning: #e0a86b;
+    --warning-soft: #2a1f12;
+    --danger: #f27a70;
+    --danger-soft: #2c1614;
+
+    --overlay: rgb(0 0 0 / 0.6);
+    --shadow-card: 0 1px 2px rgb(0 0 0 / 0.4);
+    --shadow-pop: 0 20px 60px rgb(0 0 0 / 0.55);
+    --shadow-sheet: 0 -8px 30px rgb(0 0 0 / 0.45);
+  }
+}
+
+:root[data-theme="dark"] {
+  --background: #0c0d10;
+  --surface: #131519;
+  --surface-sunken: #1a1d22;
+  --foreground: #f2f2ef;
+  --on-solid: #ffffff;
+  --muted: #9c9ea8;
+  --muted-2: #6f7280;
+  --border: #24272e;
+  --border-strong: #333741;
+  --accent: #8b8dfa;
+  --accent-hover: #a2a4fb;
+  --accent-foreground: #0c0d10;
+  --accent-soft: #1c1f3a;
+  --success: #5cc98a;
+  --success-soft: #12251a;
+  --warning: #e0a86b;
+  --warning-soft: #2a1f12;
+  --danger: #f27a70;
+  --danger-soft: #2c1614;
+
+  --overlay: rgb(0 0 0 / 0.6);
+  --shadow-card: 0 1px 2px rgb(0 0 0 / 0.4);
+  --shadow-pop: 0 20px 60px rgb(0 0 0 / 0.55);
+  --shadow-sheet: 0 -8px 30px rgb(0 0 0 / 0.45);
 }
 
 @theme inline {
   --color-background: var(--background);
   --color-surface: var(--surface);
+  --color-surface-sunken: var(--surface-sunken);
   --color-foreground: var(--foreground);
+  --color-on-solid: var(--on-solid);
   --color-muted: var(--muted);
   --color-muted-2: var(--muted-2);
   --color-border: var(--border);
   --color-border-strong: var(--border-strong);
   --color-accent: var(--accent);
+  --color-accent-hover: var(--accent-hover);
   --color-accent-foreground: var(--accent-foreground);
   --color-accent-soft: var(--accent-soft);
   --color-success: var(--success);
   --color-success-soft: var(--success-soft);
   --color-warning: var(--warning);
   --color-warning-soft: var(--warning-soft);
+  --color-danger: var(--danger);
+  --color-danger-soft: var(--danger-soft);
 
   --font-display: var(--font-fraunces), "Iowan Old Style", ui-serif, Georgia, serif;
   --font-sans: var(--font-plex-sans), ui-sans-serif, system-ui, -apple-system, sans-serif;
   --font-mono: var(--font-plex-mono), ui-monospace, "SFMono-Regular", Menlo, monospace;
 }
 
-* {
+/* Tailwind v4 defaults border-color to currentColor; restore the token so a
+   bare `border` utility draws the theme's hairline, not the text colour. */
+*,
+*::before,
+*::after {
   border-color: var(--border);
 }
 
 html {
   -webkit-text-size-adjust: 100%;
+  /* Reserve the scrollbar gutter so navigating between a short and a tall
+     page doesn't shift the whole layout sideways. */
+  scrollbar-gutter: stable;
 }
 
 body {
@@ -77,8 +162,29 @@ body {
   mask-image: linear-gradient(to bottom, black, transparent);
 }
 
+/*
+ * Diagonal hatch used wherever a value exists on-chain but is deliberately
+ * not legible — the visual counterpart of a sealed commitment.
+ */
+.hatch {
+  background-image: repeating-linear-gradient(
+    135deg,
+    var(--accent) 0px,
+    var(--accent) 1px,
+    transparent 1px,
+    transparent 5px
+  );
+}
+
 .tabular {
   font-variant-numeric: tabular-nums;
+}
+
+/* Long hex identifiers: wrap at character boundaries rather than forcing
+   the page into horizontal scroll on narrow screens. */
+.break-hex {
+  overflow-wrap: anywhere;
+  word-break: break-all;
 }
 
 @media (prefers-reduced-motion: reduce) {

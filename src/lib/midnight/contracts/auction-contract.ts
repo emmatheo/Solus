@@ -3,10 +3,10 @@
  * witness implementations and compiled ZK asset location, producing the
  * `CompiledContract` that deployContract/findDeployedContract expect.
  *
- * Verified against @midnight-ntwrk/compact-js 4.1.1's documented API
- * (CompiledContract.make / withWitnesses / withCompiledFileAssets). Not
- * executed end-to-end here — this sandbox has no reachable Midnight
- * indexer/node/proof-server to deploy against. Smoke-test against your own
+ * Written against @midnight-ntwrk/compact-js 2.5.1's documented API
+ * (CompiledContract.make / withWitnesses / withCompiledFileAssets) — the
+ * version this repo's lockfile resolves. Not executed end-to-end here — no
+ * reachable Midnight indexer/node/proof-server. Smoke-test against your own
  * local network (docs.midnight.network/guides/midnight-local-network)
  * before relying on this.
  */
@@ -38,6 +38,11 @@ let pendingBid: PendingBid | null = null;
 
 export function setPendingBid(bid: PendingBid) {
   pendingBid = bid;
+}
+
+/** Clears staged bid terms once a call has finished, successfully or not. */
+export function clearPendingBid() {
+  pendingBid = null;
 }
 
 function requirePendingBid(): PendingBid {

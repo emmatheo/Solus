@@ -5,21 +5,37 @@ import { formatCountdown } from "@/lib/utils";
 import { cn } from "@/lib/utils";
 
 interface CountdownProps {
+  /** ISO 8601 timestamp. */
   target: string;
   className?: string;
+  /** Rendered once the target has passed. Defaults to "Ended". */
+  elapsedLabel?: string;
 }
 
-export function Countdown({ target, className }: CountdownProps) {
-  const targetDate = new Date(target);
-  const [label, setLabel] = useState(() => formatCountdown(targetDate));
+export function Countdown({ target, className, elapsedLabel = "Ended" }: CountdownProps) {
+  // Rendered on the server too, where "now" differs from the client's clock.
+  // Starting from null and filling in after mount keeps the first client
+  // paint identical to the server's, avoiding a hydration mismatch.
+  const [label, setLabel] = useState<string | null>(null);
 
   useEffect(() => {
-    const interval = setInterval(() => {
-      setLabel(formatCountdown(targetDate));
-    }, 1000);
+    const targetDate = new Date(target);
+    if (Number.isNaN(targetDate.getTime())) {
+      setLabel("—");
+      return;
+    }
+
+    const tick = () => setLabel(formatCountdown(targetDate));
+    tick();
+    const interval = setInterval(tick, 1000);
     return () => clearInterval(interval);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [target]);
 
-  return <span className={cn("font-mono tabular", className)}>{label}</span>;
+  const display = label === "Ended" ? elapsedLabel : label;
+
+  return (
+    <span className={cn("font-mono tabular", className)}>
+      {display ?? <span className="opacity-0">00:00:00</span>}
+    </span>
+  );
 }

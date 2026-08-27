@@ -4,6 +4,7 @@ import {
   createContext,
   useCallback,
   useContext,
+  useEffect,
   useMemo,
   useState,
 } from "react";
@@ -30,6 +31,18 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
   const [connecting, setConnecting] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [availableWallets, setAvailableWallets] = useState<
+    { key: string; wallet: InitialAPI }[]
+  >([]);
+
+  // listAvailableWallets() reads window.midnight. Calling it during render
+  // meant the server render and the first client render disagreed, and an
+  // extension that injects late was never picked up. Read it after mount,
+  // when the modal actually opens.
+  useEffect(() => {
+    if (!modalOpen) return;
+    setAvailableWallets(listAvailableWallets());
+  }, [modalOpen]);
 
   const openConnectModal = useCallback(() => {
     if (wallet) return;
@@ -61,9 +74,6 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
     () => ({ wallet, connecting, error, openConnectModal, disconnect }),
     [wallet, connecting, error, openConnectModal, disconnect]
   );
-
-  const availableWallets: { key: string; wallet: InitialAPI }[] =
-    modalOpen ? listAvailableWallets() : [];
 
   return (
     <WalletContext.Provider value={value}>

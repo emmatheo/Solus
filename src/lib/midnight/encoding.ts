@@ -1,8 +1,16 @@
+/** Width of every `Bytes<32>` ledger field in the Compact contracts. */
+export const BYTES32_LENGTH = 32;
+
 /** Encodes an ASCII token/asset symbol into a 32-byte, zero-padded array
  * matching Compact's `Bytes<32>` ledger field encoding. */
 export function encodeSymbol(symbol: string): Uint8Array {
-  const bytes = new Uint8Array(32);
-  const encoded = new TextEncoder().encode(symbol.slice(0, 32));
+  const bytes = new Uint8Array(BYTES32_LENGTH);
+  const encoded = new TextEncoder().encode(symbol);
+  if (encoded.length > BYTES32_LENGTH) {
+    // Slicing UTF-8 bytes blindly can split a multi-byte codepoint and
+    // produce a symbol that decodes to a replacement character on-chain.
+    throw new Error(`Symbol "${symbol}" does not fit in ${BYTES32_LENGTH} bytes.`);
+  }
   bytes.set(encoded);
   return bytes;
 }
@@ -20,8 +28,28 @@ export function toHex(bytes: Uint8Array): string {
     .join("");
 }
 
+export function isHex(value: string): boolean {
+  const clean = stripHexPrefix(value);
+  return clean.length > 0 && clean.length % 2 === 0 && /^[0-9a-fA-F]+$/.test(clean);
+}
+
+export function stripHexPrefix(value: string): string {
+  return value.startsWith("0x") || value.startsWith("0X") ? value.slice(2) : value;
+}
+
+/**
+ * Decodes a hex string to bytes.
+ *
+ * The previous implementation accepted anything: an odd-length or
+ * non-hex string produced an array of NaN-derived zero bytes rather than
+ * an error, so a malformed contract address would be written to the
+ * registry as silent garbage instead of failing loudly at the call site.
+ */
 export function fromHex(hex: string): Uint8Array {
-  const clean = hex.startsWith("0x") ? hex.slice(2) : hex;
+  const clean = stripHexPrefix(hex);
+  if (!isHex(clean)) {
+    throw new Error(`Expected a hex string, received "${hex}".`);
+  }
   const bytes = new Uint8Array(clean.length / 2);
   for (let i = 0; i < bytes.length; i++) {
     bytes[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
@@ -29,12 +57,31 @@ export function fromHex(hex: string): Uint8Array {
   return bytes;
 }
 
-export function randomSalt(): Uint8Array {
-  const salt = new Uint8Array(32);
-  if (typeof crypto !== "undefined" && crypto.getRandomValues) {
-    crypto.getRandomValues(salt);
-  } else {
-    for (let i = 0; i < salt.length; i++) salt[i] = Math.floor(Math.random() * 256);
+/**
+ * Decodes a contract address into the exact `Bytes<32>` the registry
+ * contract expects. Anything that is not 32 bytes would be rejected by the
+ * circuit anyway — catching it here produces an error naming the actual
+ * problem instead of an opaque proving failure.
+ */
+export function contractAddressToBytes32(address: string): Uint8Array {
+  const bytes = fromHex(address);
+  if (bytes.length !== BYTES32_LENGTH) {
+    throw new Error(
+      `Contract address must be ${BYTES32_LENGTH} bytes, received ${bytes.length}. ` +
+        `Address: ${address}`
+    );
   }
+  return bytes;
+}
+
+export function randomSalt(): Uint8Array {
+  const salt = new Uint8Array(BYTES32_LENGTH);
+  if (typeof crypto === "undefined" || !crypto.getRandomValues) {
+    // A bid's salt is what keeps the commitment hiding. Math.random is not
+    // a CSPRNG, so falling back to it would silently weaken exactly the
+    // property this contract exists to provide.
+    throw new Error("Secure randomness is unavailable — cannot generate a bid salt.");
+  }
+  crypto.getRandomValues(salt);
   return salt;
 }
