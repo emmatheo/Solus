@@ -60,12 +60,50 @@ for current network status — Midnight has no mainnet yet).
 3. From then on, the `/create` page's "Lock Allocation & Launch Auction"
    deploys a new auction contract and registers it automatically.
 
-## What's intentionally not here
+## Known limitations
 
-`settle()` trusts its caller to have computed the correct uniform-price
-clearing outcome off-chain — the contract does not verify that
+These are properties of the contracts as written. The app surfaces each of
+them in the UI rather than presenting the auction as more trustless than it
+is. All of them need a contract change plus a recompile — none can be fixed
+in the frontend.
+
+### 1. No access control on the lifecycle circuits (most severe)
+
+`openAuction()`, `closeAuction()` and `settle()` assert only on `status`.
+There is no owner field and no assertion about the caller, so **any wallet
+can call any of them** on any deployed auction. In particular anyone can:
+
+- close an auction early, cutting off further bidding; or
+- call `settle()` with an arbitrary `clearingPrice`, which is the value the
+  whole settlement is read from.
+
+`settle()`'s only real constraint is `totalAllocated_ <= allocation`.
+
+A fix means recording the deployer in the constructor and asserting against
+it — Compact's own-public-key primitive — in all three circuits. That is a
+contract change, so it is documented here rather than papered over in the
+UI: `AuctionAdmin` states plainly that these calls are unrestricted.
+
+### 2. `settle()` trusts its caller's arithmetic
+
+Even with an owner check, `settle()` does not verify the clearing-price
 computation inside a circuit. A fully trustless version would need the
-auction operator to submit a ZK proof that the published clearing price
-and allocation are the correct output of the uniform-price rule applied
-to every committed bid. That's a meaningful circuit-design problem on its
-own, and this scaffold calls it out explicitly rather than faking it.
+operator to submit a ZK proof that the published clearing price and
+allocation are the correct output of the uniform-price rule applied to
+every committed bid. That's a meaningful circuit-design problem on its own,
+and this scaffold calls it out explicitly rather than faking it.
+
+### 3. `endTime` is not enforced
+
+`commitBid()` checks `status == ACTIVE` and nothing else — it never compares
+against `endTime`. An auction keeps accepting bids past its advertised
+deadline until someone actually calls `closeAuction()`. The frontend labels
+this state ("the scheduled window has elapsed") instead of implying the
+auction closed itself.
+
+### 4. No per-bidder allocation, and no token movement
+
+The ledger records the clearing price and the total allocated, but nothing
+per bidder — so a bidder's exact fill is not derivable from on-chain state,
+only whether their bid cleared. The contract also never moves tokens;
+settlement execution against the locked allocation is out of scope.

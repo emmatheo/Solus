@@ -1,166 +1,348 @@
 "use client";
 
-import { useState } from "react";
-import { ArrowLeft, ArrowRight, CheckCircle2, Loader2, AlertCircle } from "lucide-react";
+import { useMemo, useState } from "react";
+import Link from "next/link";
+import { ArrowLeft, ArrowRight, CheckCircle2 } from "lucide-react";
 import { Stepper } from "@/components/auction/stepper";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import { Alert } from "@/components/ui/alert";
+import { Field } from "@/components/ui/field";
+import { Address } from "@/components/ui/address";
 import { DataRow } from "@/components/auction/data-row";
-import { deployAuction } from "@/lib/midnight/auction";
+import { deployAuction, openAuction } from "@/lib/midnight/auction";
 import { registerAuction } from "@/lib/midnight/registry";
-import { encodeSymbol, fromHex } from "@/lib/midnight/encoding";
+import { encodeSymbol, contractAddressToBytes32 } from "@/lib/midnight/encoding";
+import { fitsUint64 } from "@/lib/midnight/bid-commitment";
 import { useWallet } from "@/components/wallet/wallet-context";
-import { cn } from "@/lib/utils";
+import {
+  cn,
+  formatPrice,
+  formatToken,
+  parsePriceToCents,
+  parseWholeNumber,
+} from "@/lib/utils";
 
 const steps = ["Token", "Allocation", "Mechanism", "Duration", "Rules", "Review"];
+
+/** Each stage is a separate on-chain call that can fail on its own. */
+type Stage = "deploying" | "registering" | "opening" | "done";
+
+const stageLabel: Record<Stage, string> = {
+  deploying: "Deploying auction contract…",
+  registering: "Registering in the discovery registry…",
+  opening: "Opening bidding…",
+  done: "Done",
+};
+
+interface FormState {
+  tokenSymbol: string;
+  allocation: string;
+  settlementAsset: "USDC" | "USDT";
+  durationHours: string;
+  minimumBid: string;
+  minimumBidSize: string;
+  maxAllocationPerBidder: string;
+}
 
 export default function CreateAuctionPage() {
   const { wallet, openConnectModal } = useWallet();
   const [step, setStep] = useState(0);
-  const [launching, setLaunching] = useState(false);
+  const [stage, setStage] = useState<Stage | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [launched, setLaunched] = useState<string | null>(null);
+  const [deployedAddress, setDeployedAddress] = useState<string | null>(null);
+  const [showErrors, setShowErrors] = useState(false);
 
-  const [tokenSymbol, setTokenSymbol] = useState("NOVA");
-  const [allocation, setAllocation] = useState("1000000");
-  const [settlementAsset, setSettlementAsset] = useState<"USDC" | "USDT">("USDC");
-  const [durationHours, setDurationHours] = useState("48");
-  const [minimumBid, setMinimumBid] = useState("0.50");
-  const [minimumBidSize, setMinimumBidSize] = useState("1000");
-  const [maxAllocationPerBidder, setMaxAllocationPerBidder] = useState("250000");
+  // No sample values. The previous defaults deployed a "NOVA" auction for
+  // 1,000,000 tokens if the user simply clicked through.
+  const [form, setForm] = useState<FormState>({
+    tokenSymbol: "",
+    allocation: "",
+    settlementAsset: "USDC",
+    durationHours: "",
+    minimumBid: "",
+    minimumBidSize: "",
+    maxAllocationPerBidder: "",
+  });
+
+  const set = <K extends keyof FormState>(key: K, value: FormState[K]) =>
+    setForm((f) => ({ ...f, [key]: value }));
+
+  const parsed = useMemo(() => {
+    const allocation = parseWholeNumber(form.allocation, "Allocation");
+    const durationHours = parseWholeNumber(form.durationHours, "Duration");
+    const minimumBid = parsePriceToCents(form.minimumBid, "Minimum bid");
+    const minimumBidSize = parseWholeNumber(form.minimumBidSize, "Minimum bid size");
+    const maxPerBidder = parseWholeNumber(form.maxAllocationPerBidder, "Max allocation per bidder");
+    return { allocation, durationHours, minimumBid, minimumBidSize, maxPerBidder };
+  }, [form]);
+
+  /**
+   * Per-step validation. Without it, "Continue" advanced unconditionally and
+   * an empty token symbol was encoded as 32 zero bytes and written on-chain
+   * as the auction's permanent, unnameable identity.
+   */
+  const stepErrors = useMemo((): Record<string, string | undefined> => {
+    const e: Record<string, string | undefined> = {};
+    if (step === 0) {
+      const symbol = form.tokenSymbol.trim();
+      if (!symbol) e.tokenSymbol = "A token symbol is required.";
+      else if (!/^[A-Z0-9]{1,12}$/.test(symbol)) {
+        e.tokenSymbol = "Use 1–12 uppercase letters or digits.";
+      }
+    }
+    if (step === 1) {
+      e.allocation = parsed.allocation.error;
+      if (!e.allocation && !fitsUint64(parsed.allocation.value!)) {
+        e.allocation = "Value is too large for the contract's Uint<64> field.";
+      }
+    }
+    if (step === 3) {
+      e.durationHours = parsed.durationHours.error;
+      if (!e.durationHours && parsed.durationHours.value! > 8760n) {
+        e.durationHours = "Keep the bidding window under a year (8760 hours).";
+      }
+    }
+    if (step === 4) {
+      e.minimumBid = parsed.minimumBid.error;
+      e.minimumBidSize = parsed.minimumBidSize.error;
+      e.maxAllocationPerBidder = parsed.maxPerBidder.error;
+
+      const size = parsed.minimumBidSize.value;
+      const max = parsed.maxPerBidder.value;
+      const allocation = parsed.allocation.value;
+      // commitBid asserts amount >= minimumBidSize AND amount <=
+      // maxAllocationPerBidder. If the first exceeds the second, no bid can
+      // ever satisfy both and the auction is dead on arrival.
+      if (!e.minimumBidSize && !e.maxAllocationPerBidder && size! > max!) {
+        e.maxAllocationPerBidder =
+          "Max per bidder must be at least the minimum bid size, or no bid can be valid.";
+      }
+      if (!e.maxAllocationPerBidder && allocation !== undefined && max! > allocation) {
+        e.maxAllocationPerBidder = "Cannot exceed the total allocation.";
+      }
+    }
+    return e;
+  }, [step, form.tokenSymbol, parsed]);
+
+  const stepValid = Object.values(stepErrors).every((v) => !v);
+
+  function next() {
+    if (!stepValid) {
+      setShowErrors(true);
+      return;
+    }
+    setShowErrors(false);
+    setStep((s) => s + 1);
+  }
 
   async function handleLaunch() {
     if (!wallet) {
       openConnectModal();
       return;
     }
-    setLaunching(true);
     setError(null);
+
+    // Re-validate everything at the point of no return. Per-step checks only
+    // cover the step being left, and these deploy a real contract.
+    const values = {
+      allocation: parsed.allocation.value,
+      durationHours: parsed.durationHours.value,
+      minimumBid: parsed.minimumBid.value,
+      minimumBidSize: parsed.minimumBidSize.value,
+      maxPerBidder: parsed.maxPerBidder.value,
+    };
+    const missing = Object.entries(values)
+      .filter(([, v]) => v === undefined)
+      .map(([k]) => k);
+    if (missing.length > 0 || !form.tokenSymbol.trim()) {
+      setError("Some auction parameters are missing or invalid. Step back and check each field.");
+      return;
+    }
+
     try {
       const now = BigInt(Math.floor(Date.now() / 1000));
+      const tokenSymbol = encodeSymbol(form.tokenSymbol.trim());
+
+      setStage("deploying");
       const { contractAddress } = await deployAuction(wallet, {
-        tokenSymbol: encodeSymbol(tokenSymbol),
-        allocation: BigInt(allocation),
-        settlementAssetCode: encodeSymbol(settlementAsset),
+        tokenSymbol,
+        allocation: values.allocation!,
+        settlementAssetCode: encodeSymbol(form.settlementAsset),
         startTime: now,
-        endTime: now + BigInt(Number(durationHours) * 3600),
-        minimumBid: BigInt(Math.round(Number(minimumBid) * 100)),
-        minimumBidSize: BigInt(minimumBidSize),
-        maxAllocationPerBidder: BigInt(maxAllocationPerBidder),
+        endTime: now + values.durationHours! * 3600n,
+        minimumBid: values.minimumBid!,
+        minimumBidSize: values.minimumBidSize!,
+        maxAllocationPerBidder: values.maxPerBidder!,
       });
-      await registerAuction(wallet, fromHex(contractAddress));
-      setLaunched(contractAddress);
+      // Recorded before anything else can fail — a deployed contract whose
+      // address is lost is unrecoverable.
+      setDeployedAddress(contractAddress);
+
+      setStage("registering");
+      await registerAuction(wallet, contractAddressToBytes32(contractAddress));
+
+      // The contract deploys in CREATED, and commitBid asserts status ==
+      // ACTIVE. Without this call every bid on the new auction fails, which
+      // is exactly what the previous version shipped.
+      setStage("opening");
+      await openAuction(wallet, contractAddress);
+
+      setStage("done");
     } catch (err) {
+      setStage(null);
       setError(
         err instanceof Error
           ? err.message
-          : "Failed to deploy auction. Check that the network and proof server are reachable."
+          : "The transaction failed. Check that the network and proof server are reachable."
       );
-    } finally {
-      setLaunching(false);
     }
   }
 
-  if (launched) {
+  if (stage === "done" && deployedAddress) {
     return (
       <div className="mx-auto flex max-w-md flex-col items-center px-5 py-16 text-center">
-        <span className="mb-5 flex h-16 w-16 items-center justify-center rounded-full bg-accent-soft text-accent">
-          <CheckCircle2 size={28} />
+        <span className="mb-5 flex h-16 w-16 items-center justify-center rounded-full bg-success-soft text-success">
+          <CheckCircle2 size={28} aria-hidden />
         </span>
-        <h1 className="font-display text-2xl">Auction launched</h1>
-        <p className="mt-2 break-all text-sm text-muted">
-          {tokenSymbol} auction deployed at {launched} and is now locked and accepting
-          private bids.
+        <h1 className="font-display text-2xl">Auction is live</h1>
+        <p className="mt-2 text-sm text-muted">
+          {form.tokenSymbol} deployed, registered, and open for sealed bids.
         </p>
-        <Button className="mt-6" onClick={() => (window.location.href = "/auctions")}>
-          View Auctions
-        </Button>
+        <p className="mt-4 text-xs">
+          <Address value={deployedAddress} lead={12} tail={10} copyable />
+        </p>
+        <div className="mt-6 flex w-full flex-col gap-3 sm:flex-row">
+          <Button className="flex-1" asChild>
+            <Link href={`/auctions/${deployedAddress}`}>Open auction</Link>
+          </Button>
+          <Button variant="outline" className="flex-1" asChild>
+            <Link href="/auctions">All auctions</Link>
+          </Button>
+        </div>
       </div>
     );
   }
 
+  // Narrowed to a value, not a boolean: TypeScript cannot infer `stage` is
+  // non-null from a separate `launching` flag, so indexing stageLabel with it
+  // would not type-check.
+  const activeStage = stage !== null && stage !== "done" ? stage : null;
+  const launching = activeStage !== null;
+
   return (
     <div className="mx-auto max-w-2xl px-5 py-6 sm:py-10">
-      <h1 className="mb-6 font-display text-3xl">Create Auction</h1>
+      <h1 className="mb-6 font-display text-3xl">Create an auction</h1>
 
       <Stepper steps={steps} currentStep={step} />
 
-      {error && (
-        <div className="mt-6 flex items-start gap-2 rounded-lg border border-warning/30 bg-warning-soft p-3.5 text-sm text-warning">
-          <AlertCircle size={16} className="mt-0.5 shrink-0" />
+      {/* A partial failure leaves a real contract on-chain. Surfacing the
+          address is the difference between recoverable and not. */}
+      {error && deployedAddress && (
+        <Alert tone="warning" title="Auction deployed, but a later step failed" className="mt-6">
+          <p>{error}</p>
+          <p className="mt-2">
+            The contract exists at <Address value={deployedAddress} copyable />. Save this address —
+            you can finish registering and opening it from the auction page.
+          </p>
+        </Alert>
+      )}
+      {error && !deployedAddress && (
+        <Alert tone="danger" title="Couldn't create the auction" className="mt-6">
           {error}
-        </div>
+        </Alert>
       )}
 
       <Card className="my-8 p-5 sm:p-6">
         {step === 0 && (
           <div>
             <p className="mb-4 font-medium">Token symbol</p>
-            <input
-              value={tokenSymbol}
-              onChange={(e) => setTokenSymbol(e.target.value.toUpperCase().slice(0, 12))}
-              className="w-full rounded-lg border border-border-strong bg-transparent px-3.5 py-3 font-mono text-sm outline-none focus:border-accent"
-              placeholder="NOVA"
+            <Field
+              label="Symbol"
+              error={showErrors ? stepErrors.tokenSymbol : undefined}
+              hint="Written to the ledger as Bytes<32>. Uppercase letters and digits, up to 12 characters."
+              inputProps={{
+                placeholder: "ABC",
+                autoFocus: true,
+                spellCheck: false,
+                value: form.tokenSymbol,
+                onChange: (e) => set("tokenSymbol", e.target.value.toUpperCase().slice(0, 12)),
+              }}
             />
-            <p className="mt-2 text-xs text-muted">
-              Recorded on-chain as the auction&apos;s token symbol. Up to 12 characters.
-            </p>
           </div>
         )}
 
         {step === 1 && (
           <div>
             <p className="mb-4 font-medium">Define allocation</p>
-            <label className="mb-1.5 block text-sm text-muted">Amount for sale</label>
-            <div className="mb-4 flex items-center rounded-lg border border-border-strong focus-within:border-accent">
-              <input
-                type="number"
-                value={allocation}
-                onChange={(e) => setAllocation(e.target.value)}
-                className="w-full bg-transparent px-3.5 py-3 font-mono text-sm outline-none"
-              />
-              <span className="pr-3.5 font-mono text-xs text-muted-2">{tokenSymbol}</span>
-            </div>
-            <label className="mb-1.5 block text-sm text-muted">Settlement asset</label>
+            <Field
+              label="Amount for sale"
+              suffix={form.tokenSymbol || "tokens"}
+              error={showErrors ? stepErrors.allocation : undefined}
+              className="mb-5"
+              inputProps={{
+                inputMode: "numeric",
+                placeholder: "0",
+                value: form.allocation,
+                onChange: (e) => set("allocation", e.target.value),
+              }}
+            />
+            <p className="mb-1.5 text-sm font-medium">Settlement asset</p>
             <div className="flex gap-2">
               {(["USDC", "USDT"] as const).map((a) => (
                 <button
                   key={a}
-                  onClick={() => setSettlementAsset(a)}
+                  type="button"
+                  onClick={() => set("settlementAsset", a)}
+                  aria-pressed={form.settlementAsset === a}
                   className={cn(
                     "cursor-pointer rounded-lg border px-4 py-2 font-mono text-sm transition-colors",
-                    settlementAsset === a ? "border-accent bg-accent-soft" : "border-border"
+                    form.settlementAsset === a
+                      ? "border-accent bg-accent-soft text-accent"
+                      : "border-border-strong hover:border-accent"
                   )}
                 >
                   {a}
                 </button>
               ))}
             </div>
+            <p className="mt-2 text-xs text-muted">
+              Recorded as the auction&apos;s settlement asset code. The contract does not move
+              tokens — settlement execution is out of scope for this build.
+            </p>
           </div>
         )}
 
         {step === 2 && (
           <div>
-            <p className="mb-4 font-medium">Choose auction mechanism</p>
+            <p className="mb-4 font-medium">Auction mechanism</p>
             <div className="rounded-lg border border-accent bg-accent-soft p-4">
-              <p className="font-mono text-sm">Uniform-price sealed bid</p>
+              <p className="font-mono text-sm text-accent">Uniform-price sealed bid</p>
               <p className="mt-1.5 text-sm leading-relaxed text-muted">
-                Eligible winning bidders receive allocation at the clearing
-                price determined by the auction rules.
+                Every bid that meets the clearing price pays that same price. Bids are committed as
+                hashes and stay private; the clearing price is published once at settlement.
               </p>
             </div>
+            <p className="mt-3 text-xs text-muted">
+              This is the only mechanism this contract implements.
+            </p>
           </div>
         )}
 
         {step === 3 && (
           <div>
             <p className="mb-4 font-medium">Set duration</p>
-            <label className="mb-1.5 block text-sm text-muted">Auction length (hours)</label>
-            <input
-              type="number"
-              value={durationHours}
-              onChange={(e) => setDurationHours(e.target.value)}
-              className="w-full rounded-lg border border-border-strong bg-transparent px-3.5 py-3 font-mono text-sm outline-none focus:border-accent"
+            <Field
+              label="Bidding window"
+              suffix="hours"
+              error={showErrors ? stepErrors.durationHours : undefined}
+              hint="Stored as endTime. Nothing on-chain enforces it — bidding stops when closeAuction() is called."
+              inputProps={{
+                inputMode: "numeric",
+                placeholder: "48",
+                value: form.durationHours,
+                onChange: (e) => set("durationHours", e.target.value),
+              }}
             />
           </div>
         )}
@@ -168,79 +350,115 @@ export default function CreateAuctionPage() {
         {step === 4 && (
           <div className="flex flex-col gap-4">
             <p className="font-medium">Define rules</p>
-            <div>
-              <label className="mb-1.5 block text-sm text-muted">Minimum bid ({settlementAsset})</label>
-              <input
-                type="number"
-                step="0.01"
-                value={minimumBid}
-                onChange={(e) => setMinimumBid(e.target.value)}
-                className="w-full rounded-lg border border-border-strong bg-transparent px-3.5 py-3 font-mono text-sm outline-none focus:border-accent"
-              />
-            </div>
-            <div>
-              <label className="mb-1.5 block text-sm text-muted">Minimum bid size ({tokenSymbol})</label>
-              <input
-                type="number"
-                value={minimumBidSize}
-                onChange={(e) => setMinimumBidSize(e.target.value)}
-                className="w-full rounded-lg border border-border-strong bg-transparent px-3.5 py-3 font-mono text-sm outline-none focus:border-accent"
-              />
-            </div>
-            <div>
-              <label className="mb-1.5 block text-sm text-muted">
-                Max allocation per bidder ({tokenSymbol})
-              </label>
-              <input
-                type="number"
-                value={maxAllocationPerBidder}
-                onChange={(e) => setMaxAllocationPerBidder(e.target.value)}
-                className="w-full rounded-lg border border-border-strong bg-transparent px-3.5 py-3 font-mono text-sm outline-none focus:border-accent"
-              />
-            </div>
+            <Field
+              label={`Reserve price (${form.settlementAsset})`}
+              suffix={form.settlementAsset}
+              error={showErrors ? stepErrors.minimumBid : undefined}
+              hint="Bids below this price are rejected by the circuit."
+              inputProps={{
+                inputMode: "decimal",
+                placeholder: "0.00",
+                value: form.minimumBid,
+                onChange: (e) => set("minimumBid", e.target.value),
+              }}
+            />
+            <Field
+              label="Minimum bid size"
+              suffix={form.tokenSymbol || "tokens"}
+              error={showErrors ? stepErrors.minimumBidSize : undefined}
+              inputProps={{
+                inputMode: "numeric",
+                placeholder: "0",
+                value: form.minimumBidSize,
+                onChange: (e) => set("minimumBidSize", e.target.value),
+              }}
+            />
+            <Field
+              label="Max allocation per bidder"
+              suffix={form.tokenSymbol || "tokens"}
+              error={showErrors ? stepErrors.maxAllocationPerBidder : undefined}
+              inputProps={{
+                inputMode: "numeric",
+                placeholder: "0",
+                value: form.maxAllocationPerBidder,
+                onChange: (e) => set("maxAllocationPerBidder", e.target.value),
+              }}
+            />
           </div>
         )}
 
         {step === 5 && (
           <div>
             <p className="mb-4 font-medium">Review</p>
-            <p className="mb-2 font-mono text-xs uppercase tracking-wide text-muted-2">Public</p>
+            <p className="mb-2 font-mono text-xs uppercase tracking-wide text-muted-2">
+              Written to public ledger state
+            </p>
             <div className="mb-5 border-t border-border pt-1">
-              <DataRow label="Token" value={tokenSymbol} />
-              <DataRow label="Allocation" value={`${allocation} ${tokenSymbol}`} />
-              <DataRow label="Auction duration" value={`${durationHours}h`} />
-              <DataRow label="Settlement asset" value={settlementAsset} />
-              <DataRow label="Auction mechanism" value="Uniform-price" mono={false} />
+              <DataRow label="Token" value={form.tokenSymbol} />
+              <DataRow
+                label="Allocation"
+                value={`${formatToken(parsed.allocation.value ?? 0n)} ${form.tokenSymbol}`}
+              />
+              <DataRow label="Settlement asset" value={form.settlementAsset} />
+              <DataRow label="Bidding window" value={`${form.durationHours}h`} />
+              <DataRow
+                label="Reserve price"
+                value={`${formatPrice(parsed.minimumBid.value ?? 0n)} ${form.settlementAsset}`}
+              />
+              <DataRow
+                label="Minimum bid size"
+                value={`${formatToken(parsed.minimumBidSize.value ?? 0n)} ${form.tokenSymbol}`}
+              />
+              <DataRow
+                label="Max per bidder"
+                value={`${formatToken(parsed.maxPerBidder.value ?? 0n)} ${form.tokenSymbol}`}
+              />
+              <DataRow label="Mechanism" value="Uniform-price" mono={false} />
             </div>
-            <p className="mb-2 font-mono text-xs uppercase tracking-wide text-muted-2">Private</p>
+            <p className="mb-2 font-mono text-xs uppercase tracking-wide text-muted-2">
+              Never written to the ledger
+            </p>
             <div className="border-t border-border pt-1">
-              <DataRow label="Individual bid prices" value="Hidden" mono={false} />
-              <DataRow label="Individual bid sizes" value="Hidden" mono={false} />
-              <DataRow label="Bidder-specific information" value="Hidden" mono={false} />
+              <DataRow label="Each bid's amount" value="Witness only" mono={false} />
+              <DataRow label="Each bid's price" value="Witness only" mono={false} />
+              <DataRow label="Per-bidder allocation" value="Not recorded" mono={false} />
             </div>
+
+            <Alert tone="info" className="mt-5">
+              Launching runs three transactions: deploy the auction contract, register it for
+              discovery, then open bidding.
+            </Alert>
           </div>
         )}
       </Card>
 
+      {activeStage && (
+        <Alert tone="info" className="mb-4">
+          {stageLabel[activeStage]}
+        </Alert>
+      )}
+
       <div className="flex gap-3">
         {step > 0 && (
-          <Button variant="outline" size="lg" onClick={() => setStep((s) => s - 1)}>
-            <ArrowLeft size={16} /> Back
+          <Button
+            variant="outline"
+            size="lg"
+            disabled={launching}
+            onClick={() => {
+              setShowErrors(false);
+              setStep((s) => s - 1);
+            }}
+          >
+            <ArrowLeft size={16} aria-hidden /> Back
           </Button>
         )}
         {step < steps.length - 1 ? (
-          <Button size="lg" className="flex-1" onClick={() => setStep((s) => s + 1)}>
-            Continue <ArrowRight size={16} />
+          <Button size="lg" className="flex-1" onClick={next}>
+            Continue <ArrowRight size={16} aria-hidden />
           </Button>
         ) : (
-          <Button size="lg" className="flex-1" onClick={handleLaunch} disabled={launching}>
-            {launching ? (
-              <>
-                <Loader2 size={16} className="animate-spin" /> Deploying contract…
-              </>
-            ) : (
-              "Lock Allocation & Launch Auction"
-            )}
+          <Button size="lg" className="flex-1" onClick={handleLaunch} loading={launching}>
+            {activeStage ? stageLabel[activeStage] : "Deploy & open auction"}
           </Button>
         )}
       </div>

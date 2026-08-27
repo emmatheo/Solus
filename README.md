@@ -22,9 +22,15 @@ real Midnight SDK — no mocked data, no fabricated proof states.
   history is real `commitBid()` output stored locally (bid terms are
   private by design, so the bidder's own device is the only place that
   history can legitimately come from).
-- **Verified build** — `next build` (Next.js 16, Turbopack) passes clean
-  end-to-end, including two real bundler issues this SDK combination hits
-  (see `DEPLOYMENT.md`).
+- **Build fixes** — two real bundler issues this SDK combination hits are
+  fixed in-tree (see `DEPLOYMENT.md`).
+
+> **Build not re-verified since the last change.** `npm install` cannot
+> complete in the environment the most recent pass was made in — the package
+> policy there blocks the `ws` tarball, a hard transitive dependency of
+> `@midnight-ntwrk/midnight-js-indexer-public-data-provider`. So
+> `next build` and `tsc --noEmit` were not run against the current tree.
+> Run both locally before trusting it.
 
 ## What isn't verified end-to-end
 
@@ -63,11 +69,13 @@ src/
   shims/                          isomorphic-ws browser fix (see DEPLOYMENT.md)
   app/                            routes (App Router)
   components/
-    ui/                           Button, Badge, Card
+    ui/                           Button, Badge, Card, Alert, Field, Address,
+                                   CopyButton, Skeleton
     layout/                       NavBar, MobileTabBar
     auction/                      TokenAvatar, Countdown, AuctionCard, BidCard,
-                                   SealedBidActivity, Stepper, DataRow, EmptyState,
-                                   PrivacyIndicator, VerificationPanel
+                                   AuctionAdmin, SealedBidActivity, Stepper,
+                                   DataRow, EmptyState, PrivacyIndicator,
+                                   VerificationPanel
     wallet/                       ConnectWalletModal, WalletButton, WalletProvider
   lib/
     local-bids.ts                 on-device record of the user's own real bids
@@ -79,9 +87,21 @@ src/
       providers-full.ts           wallet-backed providers (dynamic-import only — see DEPLOYMENT.md)
       contracts/                  CompiledContract bindings + witnesses
       auction.ts / registry.ts    deploy/call/read functions
-      auction-view.ts             shapes raw ledger state for the UI
+      auction-view.ts             shapes raw ledger state for the UI, plus the
+                                   bid rules the circuit asserts
+      bid-commitment.ts           recomputes persistentCommit off-chain, so a
+                                   bidder can reproduce and check their own
+                                   commitment
       encoding.ts                 Bytes<32>/hex helpers
 ```
+
+## Known contract limitations
+
+The contracts have four properties worth knowing before reading the UI as a
+finished product — most importantly, **`openAuction`, `closeAuction` and
+`settle` have no access control**, so any wallet can call them on any
+auction. Each is documented in `contracts/README.md` and surfaced in the
+app rather than hidden.
 
 ## Privacy model
 
@@ -97,8 +117,10 @@ src/
 
 ## Notes
 
-- Light mode only, grid-line background as the core visual language, no
-  gradients/glassmorphism.
+- Grid-line background as the core visual language, no
+  gradients/glassmorphism. The palette is defined once as semantic CSS
+  variables in `globals.css` and redefined for dark mode, which follows the
+  viewer's system setting; components reference tokens only, never raw hex.
 - Fonts (Fraunces / IBM Plex Sans / IBM Plex Mono) load via
   `next/font/google` at build time — needs normal internet access to
   `npm run build`/`npm run dev` the first time.

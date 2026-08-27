@@ -34,15 +34,10 @@ function hexToBytes(hex: string): Uint8Array {
 
 export function buildWalletProvider(wallet: WalletConnection, networkId: string) {
   return {
-    getCoinPublicKey: () => {
-      // TODO(midnight): getShieldedAddresses() also returns
-      // shieldedCoinPublicKey — wire that through WalletConnection if a
-      // circuit needs it synchronously; connect() already fetches it once.
-      throw new Error("getCoinPublicKey: wire shieldedCoinPublicKey through WalletConnection.");
-    },
-    getEncryptionPublicKey: () => {
-      throw new Error("getEncryptionPublicKey: wire shieldedEncryptionPublicKey through WalletConnection.");
-    },
+    // Captured once at connect time — see WalletConnection in wallet.ts for
+    // why these cannot be fetched lazily from the connector here.
+    getCoinPublicKey: () => wallet.coinPublicKey,
+    getEncryptionPublicKey: () => wallet.encryptionPublicKey,
     async balanceTx(tx: LedgerLikeTransaction) {
       const hex = bytesToHex(tx.serialize(networkId));
       const { tx: balancedHex } = await wallet.api.balanceUnsealedTransaction(hex);
